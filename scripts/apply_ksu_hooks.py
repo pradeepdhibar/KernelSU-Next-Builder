@@ -305,24 +305,45 @@ def apply_manual_hooks(kernel_dir: Path) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
-        print(f"Usage: {sys.argv[0]} <kernel-source> <KernelSU-Next>", file=sys.stderr)
-        return 1
+    import argparse
 
-    kernel_dir = Path(sys.argv[1]).resolve()
-    ksu_dir = Path(sys.argv[2]).resolve()
+    parser = argparse.ArgumentParser(description="Apply KernelSU-Next manual hooks")
+    parser.add_argument("kernel_source", help="Path to kernel source tree")
+    parser.add_argument("ksu_dir", help="Path to KernelSU-Next directory")
+    parser.add_argument("--susfs", action="store_true", help="Enable SUSFS defconfig options")
+    args = parser.parse_args()
+
+    kernel_dir = Path(args.kernel_source).resolve()
+    ksu_dir = Path(args.ksu_dir).resolve()
 
     setup_driver_link(kernel_dir, ksu_dir)
     apply_manual_hooks(kernel_dir)
-    ensure_lines(
-        kernel_dir / "arch/arm64/configs/nashc_defconfig",
-        [
-            "CONFIG_KSU=y",
-            "CONFIG_KSU_MANUAL_HOOK=y",
-            "# CONFIG_KSU_KPROBES_HOOK is not set",
-            "# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set",
-        ],
-    )
+
+    cfg_lines = [
+        "CONFIG_KSU=y",
+        "CONFIG_KSU_MANUAL_HOOK=y",
+        "# CONFIG_KSU_KPROBES_HOOK is not set",
+        "# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set",
+    ]
+    if args.susfs:
+        cfg_lines.extend(
+            [
+                "CONFIG_KSU_SUSFS=y",
+                "CONFIG_KSU_SUSFS_SUS_PATH=y",
+                "CONFIG_KSU_SUSFS_SUS_MOUNT=y",
+                "CONFIG_KSU_SUSFS_SUS_KSTAT=y",
+                "CONFIG_KSU_SUSFS_TRY_UMOUNT=y",
+                "CONFIG_KSU_SUSFS_SPOOF_UNAME=y",
+                "CONFIG_KSU_SUSFS_ENABLE_LOG=y",
+                "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y",
+                "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y",
+                "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y",
+                "CONFIG_KSU_SUSFS_SUS_MAP=y",
+                "# CONFIG_KSU_SUSFS_SUS_MEMFD is not set",
+            ]
+        )
+
+    ensure_lines(kernel_dir / "arch/arm64/configs/nashc_defconfig", cfg_lines)
     return 0
 
 

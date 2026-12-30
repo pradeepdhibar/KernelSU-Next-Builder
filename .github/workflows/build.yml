@@ -10,9 +10,14 @@ on:
         required: false
         default: 'lineage-23.2-nashc'
       ksu_branch:
-        description: 'KernelSU-Next branch/tag (use legacy for 4.19 non-GKI)'
+        description: 'KernelSU-Next branch (legacy-susfs-v2 for 4.19 + SUSFS)'
         required: false
-        default: 'legacy'
+        default: 'legacy-susfs-v2'
+      enable_susfs:
+        description: 'Apply SUSFS v2.2.0 4.19 patch'
+        type: boolean
+        required: false
+        default: true
       skip_fork_removal:
         description: 'Revert Dec 22 fork-removal commits (build on c13d37551e base)'
         type: boolean
@@ -27,10 +32,10 @@ on:
 env:
   CLANG_VER: clang-r547379
   KERNEL_REPO: pradeepdhibar/android_kernel_realme_nashc
-  KSU_REPO: KernelSU-Next/KernelSU-Next
+  KSU_REPO: sidex15/KernelSU-Next
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.kernel_branch || 'lineage-23.2-nashc' }}-${{ inputs.ksu_branch || 'legacy' }}
+  group: ${{ github.workflow }}-${{ inputs.kernel_branch || 'lineage-23.2-nashc' }}-${{ inputs.ksu_branch || 'legacy-susfs-v2' }}
   cancel-in-progress: false
 
 jobs:
@@ -57,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           KERNEL_BRANCH="${{ inputs.kernel_branch || 'lineage-23.2-nashc' }}"
-          KSU_BRANCH="${{ inputs.ksu_branch || 'legacy' }}"
+          KSU_BRANCH="${{ inputs.ksu_branch || 'legacy-susfs-v2' }}"
           FORCE_BUILD="${{ inputs.force_build || 'false' }}"
 
           KERNEL_JSON=$(gh api "repos/${KERNEL_REPO}/commits/${KERNEL_BRANCH}")
@@ -163,13 +168,22 @@ jobs:
             done
           fi
 
+          if [[ "${{ github.event_name == 'schedule' && 'true' || inputs.enable_susfs }}" != "false" ]]; then
+            git -C kernel-source apply "${GITHUB_WORKSPACE}/patches/nashc-4.19-susfs-v2.2.0.patch"
+            echo "Applied SUSFS v2.2.0 patch"
+          fi
+
           git clone -b "${{ needs.check.outputs.ksu_branch }}" \
             "https://github.com/${KSU_REPO}.git" KernelSU-Next
           git -C KernelSU-Next checkout -f "${{ needs.check.outputs.ksu_sha }}"
 
       - name: Integrate KernelSU-Next Manual Hooks
         run: |
-          python3 scripts/apply_ksu_hooks.py kernel-source KernelSU-Next
+          if [[ "${{ github.event_name == 'schedule' && 'true' || inputs.enable_susfs }}" != "false" ]]; then
+            python3 scripts/apply_ksu_hooks.py kernel-source KernelSU-Next --susfs
+          else
+            python3 scripts/apply_ksu_hooks.py kernel-source KernelSU-Next
+          fi
 
       - name: Build Kernel
         run: |
@@ -204,7 +218,7 @@ jobs:
           ## Realme 8 4G / RMX3085 / nashc
 
           properties() { '
-          kernel.string=Nashc Kernel - KernelSU-Next (MGLRU)
+          kernel.string=Nashc Kernel - KernelSU-Next + SUSFS v2.2.0 (MGLRU)
           do.devicecheck=1
           do.modules=0
           do.systemless=1
@@ -232,7 +246,7 @@ jobs:
           ui_print " ";
           ui_print "==================================";
           ui_print " Realme 8 4G / nashc Kernel";
-          ui_print " KernelSU-Next (legacy) + MGLRU";
+          ui_print " KernelSU-Next + SUSFS v2.2.0";
           ui_print "==================================";
           ui_print " ";
           ui_print "Replacing kernel image...";
@@ -257,7 +271,7 @@ jobs:
           [[ -f "${IMG_PATH}/dtbo.img" ]] && cp "${IMG_PATH}/dtbo.img" AnyKernel3/
 
           DATE=$(date -u +'%Y%m%d-%H%M')
-          ZIP_NAME="Nashc-KSUN-${{ needs.check.outputs.ksu_short }}-${{ needs.check.outputs.kernel_short }}-${DATE}.zip"
+          ZIP_NAME="Nashc-KSUN-SUSFS-${{ needs.check.outputs.ksu_short }}-${{ needs.check.outputs.kernel_short }}-${DATE}.zip"
           (cd AnyKernel3 && zip -r9 "../${ZIP_NAME}" . -x ".git*")
           SHA256=$(sha256sum "${ZIP_NAME}" | awk '{print $1}')
 
@@ -298,6 +312,7 @@ jobs:
             - Latest commit: {os.environ['KERNEL_MSG']}
           - **KernelSU-Next**: `https://github.com/{os.environ['KSU_REPO']}` (`{os.environ['KSU_BRANCH']}`, base tag `{os.environ['KSU_TAG']}` @ `{os.environ['KSU_SHORT']}`)
             - Latest commit: {os.environ['KSU_MSG']}
+          - **SUSFS**: `v2.2.0` (`nashc` 4.19 backport)
           - **Toolchain**: `{os.environ['CLANG_VER']}` (`LLVM=1 LLVM_IAS=1`)
           - **Package**: `{os.environ['ZIP']}` (AnyKernel3)
           - **SHA-256**: `{os.environ['SHA']}`
@@ -308,5 +323,5 @@ jobs:
           EOF
 
           gh release create "${TAG}" "${ZIP}" \
-            --title "Nashc KernelSU-Next (${KSU_SHORT} + ${KERNEL_SHORT})" \
+            --title "Nashc KSUN + SUSFS (${KSU_SHORT} + ${KERNEL_SHORT})" \
             --notes-file release-notes.md
