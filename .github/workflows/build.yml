@@ -10,11 +10,11 @@ on:
         required: false
         default: 'lineage-23.2-nashc'
       ksu_branch:
-        description: 'KernelSU-Next branch (legacy-susfs-v2 for 4.19 + SUSFS)'
+        description: 'KernelSU-Next branch (legacy for 4.19)'
         required: false
-        default: 'legacy-susfs-v2'
+        default: 'legacy'
       enable_susfs:
-        description: 'Apply SUSFS v2.2.0 4.19 patch'
+        description: 'Apply SUSFS v2.2.0 4.19 patch and KSUN bridge'
         type: boolean
         required: false
         default: true
@@ -37,7 +37,7 @@ on:
 env:
   CLANG_VER: clang-r547379
   KERNEL_REPO: pradeepdhibar/android_kernel_realme_nashc
-  KSU_REPO: sidex15/KernelSU-Next
+  KSU_REPO: KernelSU-Next/KernelSU-Next
 
 concurrency:
   group: ksun-builder-${{ github.ref }}
@@ -67,7 +67,7 @@ jobs:
         run: |
           set -euo pipefail
           KERNEL_BRANCH="${{ inputs.kernel_branch || 'lineage-23.2-nashc' }}"
-          KSU_BRANCH="${{ inputs.ksu_branch || 'legacy-susfs-v2' }}"
+          KSU_BRANCH="${{ inputs.ksu_branch || 'legacy' }}"
           FORCE_BUILD="${{ inputs.force_build || 'false' }}"
 
           KERNEL_JSON=$(gh api "repos/${KERNEL_REPO}/commits/${KERNEL_BRANCH}")
@@ -80,8 +80,8 @@ jobs:
           KSU_SHORT="${KSU_SHA:0:7}"
           KSU_MSG=$(jq -r '.commit.message | split("\n")[0]' <<< "${KSU_JSON}")
 
-          KSU_TAG=$(gh api "repos/${KSU_REPO}/tags?per_page=50" \
-            --jq '[.[] | select(.name | test("legacy"))][0].name // "legacy"' || echo "legacy")
+          KSU_TAG=$(gh api "repos/${KSU_REPO}/tags?per_page=20" \
+            --jq '[.[] | select(.name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0].name // "legacy"' || echo "legacy")
 
           LAST_BODY=$(gh api "repos/${{ github.repository }}/releases?per_page=5" \
             --jq '[.[] | select(.draft == false)][0].body // ""' 2>/dev/null || echo "")
@@ -329,10 +329,10 @@ jobs:
 
           ### How to Install
 
-          1. **Required Manager APK**: [`KernelSU_Next_v3.4.0_33294-release.apk`](https://github.com/KernelSU-Next/KernelSU-Next/releases/download/v3.4.0/KernelSU_Next_v3.4.0_33294-release.apk) *(Use `v3.4.0` — `v3.4.1`/`v3.4.2` require UAPI v5, while this 4.19 kernel uses UAPI v4).*
+          1. **Required Manager APK**: Latest **KernelSU Next** APK (`v3.4.2`+ / UAPI 7) from [KernelSU-Next Releases](https://github.com/KernelSU-Next/KernelSU-Next/releases/latest).
           2. **If switching from Magisk**: Open Magisk → **Uninstall Magisk → Restore Images** (or flash a clean ROM `boot.img`) **before** flashing this ZIP.
           3. Flash `{os.environ['ZIP']}` in **OrangeFox / TWRP** (or via Kernel Flasher if already on KernelSU-Next) and reboot.
-          4. Install `KernelSU_Next_v3.4.0_33294-release.apk` (and optionally `susfs4ksu-module`).
+          4. Install the latest KernelSU Next APK (and optionally `susfs4ksu-module`).
 
           <!-- build-state: KERNEL_SHA={os.environ['KERNEL_SHA']} KSU_SHA={os.environ['KSU_SHA']} -->
           """

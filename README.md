@@ -1,13 +1,12 @@
 # Nashc Kernel (KernelSU-Next + SUSFS)
 
-Custom Linux 4.19 kernel for **Realme 8 4G (`nashc` / `RMX3085`)** with **KernelSU-Next (`UAPI v4`)**, **SUSFS v2.2.0**, and banking/root-hiding patches.
+Custom Linux 4.19 kernel for **Realme 8 4G (`nashc` / `RMX3085`)** with **KernelSU-Next (`legacy` / `UAPI v7`)**, **SUSFS v2.2.0**, and banking/root-hiding patches.
 
 ## Download
 
 Grab the latest flashable AnyKernel3 ZIP from the [Releases](https://github.com/pradeepdhibar/KernelSU-Next-Builder/releases) page.
 
-- **Required Manager APK**: [`KernelSU_Next_v3.4.0_33294-release.apk`](https://github.com/KernelSU-Next/KernelSU-Next/releases/download/v3.4.0/KernelSU_Next_v3.4.0_33294-release.apk)
-  - Do **not** use `v3.4.1` / `v3.4.2` (`UAPI v5`), as this 4.19 kernel uses `UAPI v4`.
+- **Required Manager APK**: Latest **KernelSU Next** APK (`v3.4.2`+) from [KernelSU-Next Releases](https://github.com/KernelSU-Next/KernelSU-Next/releases/latest)
 
 ## Installation Guide
 
@@ -19,7 +18,7 @@ Grab the latest flashable AnyKernel3 ZIP from the [Releases](https://github.com/
 2. Boot into **OrangeFox / TWRP Recovery**.
 3. Tap **Install**, select `Nashc-KSUN-SUSFS-*.zip`, and flash it.
 4. Reboot to System.
-5. Install [`KernelSU_Next_v3.4.0_33294-release.apk`](https://github.com/KernelSU-Next/KernelSU-Next/releases/download/v3.4.0/KernelSU_Next_v3.4.0_33294-release.apk).
+5. Install the latest **KernelSU Next** APK (`v3.4.2`+) from [KernelSU-Next Releases](https://github.com/KernelSU-Next/KernelSU-Next/releases/latest).
 6. *(Optional)* Flash [`susfs4ksu-module`](https://github.com/sidex15/susfs4ksu-module) in the KernelSU Next **Modules** tab and reboot to configure SUSFS hiding.
 
 ### Updating from an Existing KernelSU-Next Build

@@ -7,19 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-
-def replace_once(path: Path, anchor: str, replacement: str, marker: str) -> None:
-    text = path.read_text(encoding="utf-8")
-    if marker in text:
-        print(f"[skip] {path.name}: already contains {marker}")
-        return
-    count = text.count(anchor)
-    if count != 1:
-        raise RuntimeError(
-            f"{path}: expected 1 occurrence of anchor for {marker}, found {count}"
-        )
-    path.write_text(text.replace(anchor, replacement, 1), encoding="utf-8")
-    print(f"[ok]   {path.name}: applied {marker}")
+from susfs_bridge import apply_susfs_bridge, replace_once
 
 
 def ensure_lines(path: Path, lines: list[str]) -> None:
@@ -326,6 +314,7 @@ def main() -> int:
         "# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set",
     ]
     if args.susfs:
+        apply_susfs_bridge(ksu_dir)
         cfg_lines.extend(
             [
                 "CONFIG_KSU_SUSFS=y",
@@ -339,7 +328,6 @@ def main() -> int:
                 "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y",
                 "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y",
                 "CONFIG_KSU_SUSFS_SUS_MAP=y",
-                "# CONFIG_KSU_SUSFS_SUS_MEMFD is not set",
             ]
         )
 
