@@ -18,6 +18,11 @@ on:
         type: boolean
         required: false
         default: true
+      enable_spoof_patches:
+        description: 'Apply banking/hide spoof patches (cmdline, addon.d, lineage maps)'
+        type: boolean
+        required: false
+        default: true
       skip_fork_removal:
         description: 'Revert Dec 22 fork-removal commits (build on c13d37551e base)'
         type: boolean
@@ -171,6 +176,10 @@ jobs:
           if [[ "${{ github.event_name == 'schedule' && 'true' || inputs.enable_susfs }}" != "false" ]]; then
             git -C kernel-source apply "${GITHUB_WORKSPACE}/patches/nashc-4.19-susfs-v2.2.0.patch"
             echo "Applied SUSFS v2.2.0 patch"
+            if [[ "${{ github.event_name == 'schedule' && 'true' || inputs.enable_spoof_patches }}" != "false" ]]; then
+              git -C kernel-source apply "${GITHUB_WORKSPACE}/patches/nashc-banking-spoof.patch"
+              echo "Applied banking spoof patches (cmdline, addon.d, lineage maps)"
+            fi
           fi
 
           git clone -b "${{ needs.check.outputs.ksu_branch }}" \
