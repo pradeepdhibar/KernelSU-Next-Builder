@@ -222,6 +222,59 @@ jobs:
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
           rm -rf AnyKernel3/.git* AnyKernel3/LICENSE AnyKernel3/README.md
 
+          # Avoid OrangeFox hang during mount_apex/umount_apex and unnecessary /system+/vendor umounts on dynamic partitions
+          python3 - << 'EOF'
+          from pathlib import Path
+
+          ub = Path("AnyKernel3/META-INF/com/google/android/update-binary")
+          text = ub.read_text(encoding="utf-8")
+
+          replacements = [
+              (
+                  "\nmount_apex() {\n",
+                  "\nmount_apex() {\n  return 0;\n",
+              ),
+              (
+                  "\numount_apex() {\n",
+                  "\numount_apex() {\n  return 0;\n",
+              ),
+              (
+                  "  umount_all;\n  mount_all;\n",
+                  "  AK3_MOUNTED=0;\n"
+                  '  if [ ! "$(getprop ro.product.device 2>/dev/null)" ]; then\n'
+                  "    umount_all;\n"
+                  "    mount_all;\n"
+                  "    AK3_MOUNTED=1;\n"
+                  "  fi;\n",
+              ),
+              (
+                  "  sleep 1;\n  umount_all;\n",
+                  '  [ "$AK3_MOUNTED" == 1 ] && umount_all;\n',
+              ),
+              (
+                  "    umount /system;\n    umount -l /system;\n",
+                  "    umount -l /system;\n",
+              ),
+              (
+                  "    umount /system_root;\n    umount -l /system_root;\n",
+                  "    umount -l /system_root;\n",
+              ),
+              (
+                  '  PATH="$OLD_PATH" umount /vendor; # busybox umount /vendor breaks recovery on some hacky devices\n'
+                  '  PATH="$OLD_PATH" umount -l /vendor;\n',
+                  '  PATH="$OLD_PATH" umount -l /vendor;\n',
+              ),
+              (
+                  "    umount $mount;\n    umount -l $mount;\n",
+                  "    umount -l $mount;\n",
+              ),
+          ]
+          for old, new in replacements:
+              assert text.count(old) == 1, f"Missing expected anchor in update-binary: {old!r}"
+              text = text.replace(old, new, 1)
+          ub.write_text(text, encoding="utf-8")
+          EOF
+
           cat << 'EOF' > AnyKernel3/anykernel.sh
           ### AnyKernel3 Ramdisk Mod Script
           ## Realme 8 4G / RMX3085 / nashc
@@ -260,8 +313,9 @@ jobs:
           ui_print " ";
           ui_print "Replacing kernel image...";
 
-          dump_boot;
-          write_boot;
+          split_boot;
+          flash_boot;
+          flash_generic dtbo;
 
           ui_print " ";
           ui_print "Kernel flash completed.";
