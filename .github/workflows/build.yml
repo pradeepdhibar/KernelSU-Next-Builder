@@ -40,8 +40,8 @@ env:
   KSU_REPO: sidex15/KernelSU-Next
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.kernel_branch || 'lineage-23.2-nashc' }}-${{ inputs.ksu_branch || 'legacy-susfs-v2' }}
-  cancel-in-progress: false
+  group: ksun-builder-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
