@@ -1,0 +1,295 @@
+name: Build Nashc Kernel (KernelSU-Next)
+
+on:
+  schedule:
+    - cron: '0 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      kernel_branch:
+        description: 'Kernel branch to build from pradeepdhibar/android_kernel_realme_nashc'
+        required: false
+        default: 'lineage-23.2-nashc'
+      ksu_branch:
+        description: 'KernelSU-Next branch/tag (use legacy for 4.19 non-GKI)'
+        required: false
+        default: 'legacy'
+      force_build:
+        description: 'Build even if commits match the latest release'
+        type: boolean
+        required: false
+        default: true
+
+env:
+  CLANG_VER: clang-r547379
+  KERNEL_REPO: pradeepdhibar/android_kernel_realme_nashc
+  KSU_REPO: KernelSU-Next/KernelSU-Next
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.kernel_branch || 'lineage-23.2-nashc' }}-${{ inputs.ksu_branch || 'legacy' }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.check_updates.outputs.should_build }}
+      kernel_branch: ${{ steps.check_updates.outputs.kernel_branch }}
+      kernel_sha: ${{ steps.check_updates.outputs.kernel_sha }}
+      kernel_short: ${{ steps.check_updates.outputs.kernel_short }}
+      kernel_msg: ${{ steps.check_updates.outputs.kernel_msg }}
+      ksu_branch: ${{ steps.check_updates.outputs.ksu_branch }}
+      ksu_sha: ${{ steps.check_updates.outputs.ksu_sha }}
+      ksu_short: ${{ steps.check_updates.outputs.ksu_short }}
+      ksu_msg: ${{ steps.check_updates.outputs.ksu_msg }}
+      ksu_tag: ${{ steps.check_updates.outputs.ksu_tag }}
+    steps:
+      - name: Check Upstream Kernel & KernelSU-Next Commits
+        id: check_updates
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          KERNEL_BRANCH="${{ inputs.kernel_branch || 'lineage-23.2-nashc' }}"
+          KSU_BRANCH="${{ inputs.ksu_branch || 'legacy' }}"
+          FORCE_BUILD="${{ inputs.force_build || 'false' }}"
+
+          KERNEL_JSON=$(gh api "repos/${KERNEL_REPO}/commits/${KERNEL_BRANCH}")
+          KERNEL_SHA=$(jq -r '.sha' <<< "${KERNEL_JSON}")
+          KERNEL_SHORT="${KERNEL_SHA:0:7}"
+          KERNEL_MSG=$(jq -r '.commit.message | split("\n")[0]' <<< "${KERNEL_JSON}")
+
+          KSU_JSON=$(gh api "repos/${KSU_REPO}/commits/${KSU_BRANCH}")
+          KSU_SHA=$(jq -r '.sha' <<< "${KSU_JSON}")
+          KSU_SHORT="${KSU_SHA:0:7}"
+          KSU_MSG=$(jq -r '.commit.message | split("\n")[0]' <<< "${KSU_JSON}")
+
+          KSU_TAG=$(gh api "repos/${KSU_REPO}/tags?per_page=50" \
+            --jq '[.[] | select(.name | test("legacy"))][0].name // "legacy"' || echo "legacy")
+
+          LAST_BODY=$(gh api "repos/${{ github.repository }}/releases?per_page=5" \
+            --jq '[.[] | select(.draft == false)][0].body // ""' 2>/dev/null || echo "")
+
+          LAST_KERNEL_SHA=$(grep -oE 'KERNEL_SHA=[0-9a-f]+' <<< "${LAST_BODY}" | head -n1 | cut -d= -f2 || true)
+          LAST_KSU_SHA=$(grep -oE 'KSU_SHA=[0-9a-f]+' <<< "${LAST_BODY}" | head -n1 | cut -d= -f2 || true)
+
+          SHOULD_BUILD=false
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${FORCE_BUILD}" == "true" ]]; then
+            SHOULD_BUILD=true
+          elif [[ -z "${LAST_KERNEL_SHA}" || -z "${LAST_KSU_SHA}" ]]; then
+            SHOULD_BUILD=true
+          elif [[ "${KERNEL_SHA}" != "${LAST_KERNEL_SHA}" || "${KSU_SHA}" != "${LAST_KSU_SHA}" ]]; then
+            SHOULD_BUILD=true
+          fi
+
+          echo "Latest Kernel (${KERNEL_BRANCH}): ${KERNEL_SHA} (${KERNEL_MSG})"
+          echo "Last Built Kernel: ${LAST_KERNEL_SHA:-none}"
+          echo "Latest KSU-Next (${KSU_BRANCH}, ${KSU_TAG}): ${KSU_SHA} (${KSU_MSG})"
+          echo "Last Built KSU-Next: ${LAST_KSU_SHA:-none}"
+          echo "should_build=${SHOULD_BUILD}"
+
+          {
+            echo "should_build=${SHOULD_BUILD}"
+            echo "kernel_branch=${KERNEL_BRANCH}"
+            echo "kernel_sha=${KERNEL_SHA}"
+            echo "kernel_short=${KERNEL_SHORT}"
+            echo "kernel_msg<<EOF_MSG"
+            echo "${KERNEL_MSG}"
+            echo "EOF_MSG"
+            echo "ksu_branch=${KSU_BRANCH}"
+            echo "ksu_sha=${KSU_SHA}"
+            echo "ksu_short=${KSU_SHORT}"
+            echo "ksu_msg<<EOF_KSU"
+            echo "${KSU_MSG}"
+            echo "EOF_KSU"
+            echo "ksu_tag=${KSU_TAG}"
+          } >> "${GITHUB_OUTPUT}"
+
+  build:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Builder Repo
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev ccache zip python3
+
+      - name: Cache Clang Toolchain
+        id: cache-clang
+        uses: actions/cache@v4
+        with:
+          path: clang
+          key: aosp-clang-${{ env.CLANG_VER }}
+
+      - name: Setup Toolchain
+        if: steps.cache-clang.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p clang
+          wget --tries=5 --timeout=60 --retry-connrefused -O clang.tar.gz \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/${CLANG_VER}.tar.gz"
+          tar -C clang/ -xzf clang.tar.gz
+          rm -f clang.tar.gz
+
+      - name: Verify Toolchain
+        run: clang/bin/clang --version | head -n 1
+
+      - name: Pull Latest Kernel & KernelSU-Next Sources
+        run: |
+          git clone --depth=1 -b "${{ needs.check.outputs.kernel_branch }}" \
+            "https://github.com/${KERNEL_REPO}.git" kernel-source
+          git -C kernel-source checkout -f "${{ needs.check.outputs.kernel_sha }}" 2>/dev/null || true
+
+          git clone -b "${{ needs.check.outputs.ksu_branch }}" \
+            "https://github.com/${KSU_REPO}.git" KernelSU-Next
+          git -C KernelSU-Next checkout -f "${{ needs.check.outputs.ksu_sha }}"
+
+      - name: Integrate KernelSU-Next Manual Hooks
+        run: |
+          python3 scripts/apply_ksu_hooks.py kernel-source KernelSU-Next
+
+      - name: Build Kernel
+        run: |
+          export KBUILD_BUILD_USER="pradeepdhibar"
+          export KBUILD_BUILD_HOST="github"
+          export PATH="${GITHUB_WORKSPACE}/clang/bin:${PATH}"
+
+          cd kernel-source
+          ARGS=(
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            O="${GITHUB_WORKSPACE}/out"
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            KCFLAGS="-Wno-error"
+          )
+
+          make "${ARGS[@]}" nashc_defconfig
+          make -j2 "${ARGS[@]}" Image.gz dtbs
+          make -j2 "${ARGS[@]}" dtbo.img || true
+
+      - name: Package with AnyKernel3
+        id: package
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/.git* AnyKernel3/LICENSE AnyKernel3/README.md
+
+          cat << 'EOF' > AnyKernel3/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          ## Realme 8 4G / RMX3085 / nashc
+
+          properties() { '
+          kernel.string=Nashc Kernel - KernelSU-Next (MGLRU)
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=nashc
+          device.name2=RMX3085
+          device.name3=RMX3085L1
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          ### Boot partition
+          BLOCK=boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          ### Import AnyKernel3
+          . tools/ak3-core.sh;
+
+          ui_print " ";
+          ui_print "==================================";
+          ui_print " Realme 8 4G / nashc Kernel";
+          ui_print " KernelSU-Next (legacy) + MGLRU";
+          ui_print "==================================";
+          ui_print " ";
+          ui_print "Replacing kernel image...";
+
+          dump_boot;
+          write_boot;
+
+          ui_print " ";
+          ui_print "Kernel flash completed.";
+          EOF
+
+          IMG_PATH="${GITHUB_WORKSPACE}/out/arch/arm64/boot"
+          if [[ -f "${IMG_PATH}/Image.gz" ]]; then
+            cp "${IMG_PATH}/Image.gz" AnyKernel3/
+          elif [[ -f "${IMG_PATH}/Image.gz-dtb" ]]; then
+            cp "${IMG_PATH}/Image.gz-dtb" AnyKernel3/
+          else
+            echo "ERROR: no kernel image produced"
+            exit 1
+          fi
+
+          [[ -f "${IMG_PATH}/dtbo.img" ]] && cp "${IMG_PATH}/dtbo.img" AnyKernel3/
+
+          DATE=$(date -u +'%Y%m%d-%H%M')
+          ZIP_NAME="Nashc-KSUN-${{ needs.check.outputs.ksu_short }}-${{ needs.check.outputs.kernel_short }}-${DATE}.zip"
+          (cd AnyKernel3 && zip -r9 "../${ZIP_NAME}" . -x ".git*")
+          SHA256=$(sha256sum "${ZIP_NAME}" | awk '{print $1}')
+
+          {
+            echo "zip_name=${ZIP_NAME}"
+            echo "tag=v${DATE}-${{ needs.check.outputs.ksu_short }}-${{ needs.check.outputs.kernel_short }}"
+            echo "sha256=${SHA256}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.zip_name }}
+          path: ${{ steps.package.outputs.zip_name }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.package.outputs.tag }}
+          ZIP: ${{ steps.package.outputs.zip_name }}
+          SHA: ${{ steps.package.outputs.sha256 }}
+          KERNEL_BRANCH: ${{ needs.check.outputs.kernel_branch }}
+          KERNEL_SHA: ${{ needs.check.outputs.kernel_sha }}
+          KERNEL_SHORT: ${{ needs.check.outputs.kernel_short }}
+          KERNEL_MSG: ${{ needs.check.outputs.kernel_msg }}
+          KSU_BRANCH: ${{ needs.check.outputs.ksu_branch }}
+          KSU_SHA: ${{ needs.check.outputs.ksu_sha }}
+          KSU_SHORT: ${{ needs.check.outputs.ksu_short }}
+          KSU_MSG: ${{ needs.check.outputs.ksu_msg }}
+          KSU_TAG: ${{ needs.check.outputs.ksu_tag }}
+        run: |
+          python3 - << 'EOF'
+          import os
+          notes = f"""### Realme 8 (`nashc` / `RMX3085`) — KernelSU-Next Auto Build
+
+          - **Kernel Tree**: `https://github.com/{os.environ['KERNEL_REPO']}` (`{os.environ['KERNEL_BRANCH']}` @ `{os.environ['KERNEL_SHORT']}`)
+            - Latest commit: {os.environ['KERNEL_MSG']}
+          - **KernelSU-Next**: `https://github.com/{os.environ['KSU_REPO']}` (`{os.environ['KSU_BRANCH']}`, base tag `{os.environ['KSU_TAG']}` @ `{os.environ['KSU_SHORT']}`)
+            - Latest commit: {os.environ['KSU_MSG']}
+          - **Toolchain**: `{os.environ['CLANG_VER']}` (`LLVM=1 LLVM_IAS=1`)
+          - **Package**: `{os.environ['ZIP']}` (AnyKernel3)
+          - **SHA-256**: `{os.environ['SHA']}`
+
+          <!-- build-state: KERNEL_SHA={os.environ['KERNEL_SHA']} KSU_SHA={os.environ['KSU_SHA']} -->
+          """
+          open("release-notes.md", "w", encoding="utf-8").write(notes)
+          EOF
+
+          gh release create "${TAG}" "${ZIP}" \
+            --title "Nashc KernelSU-Next (${KSU_SHORT} + ${KERNEL_SHORT})" \
+            --notes-file release-notes.md
