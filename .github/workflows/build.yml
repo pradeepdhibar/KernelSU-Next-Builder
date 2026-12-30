@@ -13,6 +13,11 @@ on:
         description: 'KernelSU-Next branch/tag (use legacy for 4.19 non-GKI)'
         required: false
         default: 'legacy'
+      skip_fork_removal:
+        description: 'Revert Dec 22 fork-removal commits (build on c13d37551e base)'
+        type: boolean
+        required: false
+        default: true
       force_build:
         description: 'Build even if commits match the latest release'
         type: boolean
@@ -142,9 +147,21 @@ jobs:
 
       - name: Pull Latest Kernel & KernelSU-Next Sources
         run: |
-          git clone --depth=1 -b "${{ needs.check.outputs.kernel_branch }}" \
+          git clone --depth=30 -b "${{ needs.check.outputs.kernel_branch }}" \
             "https://github.com/${KERNEL_REPO}.git" kernel-source
           git -C kernel-source checkout -f "${{ needs.check.outputs.kernel_sha }}" 2>/dev/null || true
+
+          if [[ "${{ github.event_name == 'schedule' && 'true' || inputs.skip_fork_removal }}" != "false" ]]; then
+            for sha in \
+              0e97544f72b2601687a07b5e43a5b35fb3bdf929 \
+              7e409bfb49e201c6317ef3f405f8f680f7bbf057 \
+              e1c806a4fe68f46f9a57e086d82445359ef0da19; do
+              if git -C kernel-source merge-base --is-ancestor "${sha}" HEAD 2>/dev/null; then
+                git -C kernel-source revert --no-commit "${sha}"
+                echo "Reverted fork-removal commit ${sha}"
+              fi
+            done
+          fi
 
           git clone -b "${{ needs.check.outputs.ksu_branch }}" \
             "https://github.com/${KSU_REPO}.git" KernelSU-Next
