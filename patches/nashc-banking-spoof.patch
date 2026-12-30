@@ -1,0 +1,228 @@
+diff --git a/fs/open.c b/fs/open.c
+index a24fd801c2a7..a288248a7a35 100644
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -346,6 +346,25 @@ int ksys_fallocate(int fd, int mode, loff_t offset, loff_t len)
+ 	return error;
+ }
+ 
++static inline bool is_app_uid(void)
++{
++	return current_fsuid().val >= 10000;
++}
++
++static inline bool should_hide_addond(const char *p)
++{
++	if (!p)
++		return false;
++
++	if (!strcmp(p, "/system/addon.d"))
++		return true;
++
++	if (!strncmp(p, "/system/addon.d/", strlen("/system/addon.d/")))
++		return true;
++
++	return false;
++}
++
+ SYSCALL_DEFINE4(fallocate, int, fd, int, mode, loff_t, offset, loff_t, len)
+ {
+ 	return ksys_fallocate(fd, mode, offset, len);
+@@ -365,6 +384,7 @@ long do_faccessat(int dfd, const char __user *filename, int mode)
+ 	struct vfsmount *mnt;
+ 	int res;
+ 	unsigned int lookup_flags = LOOKUP_FOLLOW;
++	struct filename *kname;
+ 
+ 	if (mode & ~S_IRWXO)	/* where's F_OK, X_OK, W_OK, R_OK? */
+ 		return -EINVAL;
+@@ -406,6 +426,17 @@ long do_faccessat(int dfd, const char __user *filename, int mode)
+ 	override_cred->non_rcu = 1;
+ 
+ 	old_cred = override_creds(override_cred);
++
++	kname = getname(filename);
++	if (!IS_ERR(kname)) {
++		bool hide = unlikely(is_app_uid()) && should_hide_addond(kname->name);
++
++		putname(kname);
++		if (hide) {
++			res = -ENOENT;
++			goto out;
++		}
++	}
+ retry:
+ 	res = user_path_at(dfd, filename, lookup_flags, &path);
+ 	if (res)
+@@ -1105,6 +1136,11 @@ long do_sys_open(int dfd, const char __user *filename, int flags, umode_t mode)
+ 	if (IS_ERR(tmp))
+ 		return PTR_ERR(tmp);
+ 
++	if (unlikely(is_app_uid() && should_hide_addond(tmp->name))) {
++		putname(tmp);
++		return -ENOENT;
++	}
++
+ 	fd = get_unused_fd_flags(flags);
+ 	if (fd >= 0) {
+ 		struct file *f = do_filp_open(dfd, tmp, &op);
+diff --git a/fs/proc/base.c b/fs/proc/base.c
+index 90b0591e4e9d..af41ed593948 100644
+--- a/fs/proc/base.c
++++ b/fs/proc/base.c
+@@ -2055,9 +2055,14 @@ static int map_files_get_link(struct dentry *dentry, struct path *path)
+ 	rc = -ENOENT;
+ 	vma = find_exact_vma(mm, vm_start, vm_end);
+ 	if (vma && vma->vm_file) {
+-		*path = vma->vm_file->f_path;
+-		path_get(path);
+-		rc = 0;
++		if (strstr(vma->vm_file->f_path.dentry->d_name.name, "lineage")) {
++			rc = kern_path("/system/framework/framework-res.apk",
++				       LOOKUP_FOLLOW, path);
++		} else {
++			*path = vma->vm_file->f_path;
++			path_get(path);
++			rc = 0;
++		}
+ 	}
+ 	up_read(&mm->mmap_sem);
+ 
+diff --git a/fs/proc/cmdline.c b/fs/proc/cmdline.c
+index 74a289847e51..2fe3f834b1c9 100644
+--- a/fs/proc/cmdline.c
++++ b/fs/proc/cmdline.c
+@@ -3,6 +3,40 @@
+ #include <linux/init.h>
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
++#include <linux/string.h>
++#include <asm/setup.h>
++
++static char new_command_line[COMMAND_LINE_SIZE];
++
++static void patch_flag(char *cmd, const char *flag, const char *val)
++{
++	size_t flag_len, val_len, old_val_len, tail_len;
++	char *start, *end;
++
++	start = strstr(cmd, flag);
++	if (!start)
++		return;
++
++	flag_len = strlen(flag);
++	val_len = strlen(val);
++	old_val_len = strcspn(start + flag_len, " ");
++	end = start + flag_len + old_val_len;
++	tail_len = strlen(end);
++
++	if ((start - cmd) + flag_len + val_len + tail_len >= COMMAND_LINE_SIZE)
++		return;
++
++	memmove(start + flag_len + val_len, end, tail_len + 1);
++	memcpy(start + flag_len, val, val_len);
++}
++
++static void patch_safetynet_flags(char *cmd)
++{
++	patch_flag(cmd, "androidboot.flash.locked=", "1");
++	patch_flag(cmd, "androidboot.verifiedbootstate=", "green");
++	patch_flag(cmd, "androidboot.veritymode=", "enforcing");
++	patch_flag(cmd, "androidboot.vbmeta.device_state=", "locked");
++}
+ 
+ #ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+ extern struct static_key_false susfs_is_fake_cmdline_or_bootconfig_buffer_set;
+@@ -18,13 +52,15 @@ static int cmdline_proc_show(struct seq_file *m, void *v)
+ 		return 0;
+ 	}
+ #endif
+-	seq_puts(m, saved_command_line);
++	seq_puts(m, new_command_line);
+ 	seq_putc(m, '\n');
+ 	return 0;
+ }
+ 
+ static int __init proc_cmdline_init(void)
+ {
++	strlcpy(new_command_line, saved_command_line, sizeof(new_command_line));
++	patch_safetynet_flags(new_command_line);
+ 	proc_create_single("cmdline", 0, NULL, cmdline_proc_show);
+ 	return 0;
+ }
+diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
+index fb66a81cca11..d1e3c0df98ce 100644
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0
+ #include <linux/mm.h>
++#include <linux/string.h>
+ #include <linux/vmacache.h>
+ #include <linux/hugetlb.h>
+ #include <linux/huge_mm.h>
+@@ -350,6 +351,26 @@ static void show_vma_header_prefix(struct seq_file *m,
+ 	seq_putc(m, ' ');
+ }
+ 
++static void show_vma_header_prefix_fake(struct seq_file *m,
++					unsigned long start, unsigned long end,
++					vm_flags_t flags, unsigned long long pgoff,
++					dev_t dev, unsigned long ino)
++{
++	seq_setwidth(m, 25 + sizeof(void *) * 6 - 1);
++	seq_put_hex_ll(m, NULL, start, 8);
++	seq_put_hex_ll(m, "-", end, 8);
++	seq_putc(m, ' ');
++	seq_putc(m, flags & VM_READ ? 'r' : '-');
++	seq_putc(m, flags & VM_WRITE ? 'w' : '-');
++	seq_putc(m, '-');
++	seq_putc(m, flags & VM_MAYSHARE ? 's' : 'p');
++	seq_put_hex_ll(m, " ", pgoff, 8);
++	seq_put_hex_ll(m, " ", MAJOR(dev), 2);
++	seq_put_hex_ll(m, ":", MINOR(dev), 2);
++	seq_put_decimal_ull(m, " ", ino);
++	seq_putc(m, ' ');
++}
++
+ static void
+ show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
+ {
+@@ -364,15 +385,37 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
+ 
+ 	if (file) {
+ 		struct inode *inode = file_inode(vma->vm_file);
++		struct dentry *dentry = file->f_path.dentry;
++
+ 		dev = inode->i_sb->s_dev;
+ 		ino = inode->i_ino;
+ 		pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;
++
++		if (dentry) {
++			const char *path = (const char *)dentry->d_name.name;
++
++			if (strstr(path, "lineage")) {
++				start = vma->vm_start;
++				end = vma->vm_end;
++				show_vma_header_prefix(m, start, end, flags, pgoff, dev, ino);
++				name = "/system/framework/framework-res.apk";
++				goto done;
++			}
++			if (strstr(path, "jit-zygote-cache")) {
++				start = vma->vm_start;
++				end = vma->vm_end;
++				show_vma_header_prefix_fake(m, start, end, flags, pgoff, dev, ino);
++				goto bypass;
++			}
++		}
+ 	}
+ 
+ 	start = vma->vm_start;
+ 	end = vma->vm_end;
+ 	show_vma_header_prefix(m, start, end, flags, pgoff, dev, ino);
+ 
++bypass:
++
+ 	/*
+ 	 * Print the dentry name for named mappings, and a
+ 	 * special [heap] marker for the heap:
